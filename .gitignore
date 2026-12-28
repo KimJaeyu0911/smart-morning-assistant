@@ -1,0 +1,17 @@
+# 실제 WiFi, API 키, 위치 정보
+secrets.h
+.env
+*_cred.json
+
+# PlatformIO / 편집기
+.pio/
+.vscode/
+
+# 문서, 영상, OS 파일
+*.docx
+*.pptx
+*.pdf
+*.mp4
+~$*
+Thumbs.db
+.DS_Store
