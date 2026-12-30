@@ -45,19 +45,19 @@
 
 1. `esp_a/include`와 `esp_b/include`의 `secrets.example.h`를 각각 `secrets.h`로 복사하고 WiFi와 API 키를 넣습니다. `MQTT_TOPIC_PREFIX`는 두 보드에 같은 값을 넣습니다.
 2. ESP32 Arduino 코어 2.x에서 `esp_a`와 `esp_b`의 `src/main.cpp`를 각 보드에 업로드합니다.
-3. 화장실 노트북의 Node-RED에서 `node_red/bathroom_flow.json`을 가져와 시리얼 포트와 토픽 앞부분을 맞춥니다.
+3. 노트북의 Node-RED에서 방은 `node_red/room_flow.json`, 화장실은 `node_red/bathroom_flow.json`을 가져와 시리얼 포트와 토픽 앞부분을 맞춥니다.
 4. 방 보드의 시리얼 모니터(115200 baud)에 `s`를 입력하면 시험 모드로 시작합니다.
 
 필요한 라이브러리와 설정은 [상세 설명](docs/DETAILS.md#실행-방법)에 있습니다.
 
-> 방 노트북의 Node-RED 플로우는 아직 포함되어 있지 않습니다. 비밀 값을 분리한 뒤 두 보드 코드의 컴파일은 확인했지만, 실제 보드에서는 다시 실행해 보지 않았습니다.
+> 비밀 값을 분리한 뒤 두 보드 코드의 컴파일은 확인했지만, 실제 보드에서는 다시 실행해 보지 않았습니다.
 
 ## 폴더 구조
 
 ```
 esp_a/      방 보드 펌웨어
 esp_b/      화장실 보드 펌웨어
-node_red/   화장실 안내판 플로우
+node_red/   방과 화장실 안내판 플로우
 docs/       실행 영상, 구조도, 상세 설명
 ```
 

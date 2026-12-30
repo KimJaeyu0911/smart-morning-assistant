@@ -1,0 +1,144 @@
+[
+  {
+    "id": "c0de000000000001",
+    "type": "tab",
+    "label": "방 안내판",
+    "disabled": false,
+    "info": ""
+  },
+  {
+    "id": "c0de000000000002",
+    "type": "ui_tab",
+    "name": "정류장 안내판",
+    "icon": "dashboard",
+    "order": 1,
+    "disabled": false,
+    "hidden": false
+  },
+  {
+    "id": "c0de000000000003",
+    "type": "ui_group",
+    "name": "방",
+    "tab": "c0de000000000002",
+    "order": 1,
+    "disp": false,
+    "width": "20",
+    "collapse": false,
+    "className": ""
+  },
+  {
+    "id": "c0de000000000004",
+    "type": "serial-port",
+    "name": "ESP_A",
+    "serialport": "COM3",
+    "serialbaud": "115200",
+    "databits": 8,
+    "parity": "none",
+    "stopbits": 1,
+    "waitfor": "",
+    "dtr": "none",
+    "rts": "none",
+    "cts": "none",
+    "dsr": "none",
+    "newline": "\\n",
+    "bin": "false",
+    "out": "char",
+    "addchar": "",
+    "responsetimeout": "10000"
+  },
+  {
+    "id": "c0de000000000005",
+    "type": "serial in",
+    "z": "c0de000000000001",
+    "name": "ESP_A 수신",
+    "serial": "c0de000000000004",
+    "x": 130,
+    "y": 100,
+    "wires": [
+      [
+        "c0de000000000006"
+      ]
+    ]
+  },
+  {
+    "id": "c0de000000000006",
+    "type": "function",
+    "z": "c0de000000000001",
+    "name": "시리얼 줄 나누기",
+    "func": "// ESP가 USB로 보낸 한 줄을 나누기\n//   DATA<TAB>토픽<TAB>내용  → 출력1 (mqtt in과 같은 모양으로)\n//   그 밖의 줄(LOG 등)      → 출력2 (debug로)\n\nlet line = String(msg.payload).replace(/\\r/g, \"\").trim();\nif (line === \"\") return null;                     // 빈 줄은 버림\n\nif (line.startsWith(\"DATA\\t\")) {\n    const parts = line.split(\"\\t\");\n    if (parts.length < 3) {\n        return [null, { payload: \"형식 오류: \" + line }];\n    }\n\n    const topic = parts[1];                        // 예: example/commute/bus/ch1\n    let payload = parts.slice(2).join(\"\\t\");       // 내용 (탭이 섞여도 안전하게)\n\n    // 날씨는 JSON 글자 → 객체로 변환 (mqtt in의 자동 변환과 같은 결과)\n    if (topic.endsWith(\"/weather\")) {\n        try {\n            payload = JSON.parse(payload);\n        } catch (e) {\n            return [null, { payload: \"날씨 JSON 오류: \" + payload }];\n        }\n    }\n\n    return [{ topic: topic, payload: payload }, null];   // 출력1 → 안내판 데이터 만들기\n}\n\nreturn [null, { payload: line }];                  // 출력2 → debug\n",
+    "outputs": 2,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 330,
+    "y": 100,
+    "wires": [
+      [
+        "c0de000000000007"
+      ],
+      [
+        "c0de000000000008"
+      ]
+    ]
+  },
+  {
+    "id": "c0de000000000007",
+    "type": "function",
+    "z": "c0de000000000001",
+    "name": "안내판 데이터 만들기",
+    "func": "// 토픽 앞부분: esp_a, esp_b의 secrets.h에 적은 MQTT_TOPIC_PREFIX와 똑같이 맞추기\nvar PREFIX = \"example/commute\";\n\n// 0. 날씨 메시지면 저장만 해 두기\nif (msg.topic === PREFIX + \"/weather\") {\n    var w = msg.payload;\n    if (typeof w === \"string\") w = JSON.parse(w);   // 혹시 문자열로 와도 처리\n    flow.set(\"weather\", w);\n}\nelse {\n    // 1. 어느 채널 메시지인지 확인\n    var ch = 0;\n    if (msg.topic === PREFIX + \"/bus/ch1\") ch = 1;\n    else if (msg.topic === PREFIX + \"/bus/ch2\") ch = 2;\n    else if (msg.topic === PREFIX + \"/bus/ch3\") ch = 3;\n    if (ch === 0) return null;\n\n    // 2. ESP32가 보낸 문장을 줄 단위로 나누기\n    var lines = String(msg.payload).split(\"<br>\");\n    var routes = [];\n    var arrivals = [];\n\n    for (var i = 0; i < lines.length; i++) {\n        var line = lines[i].trim();\n        if (line === \"\") continue;\n\n        var route = line.split(\"번\")[0];        // \"1번 : 8분 후 ...\" → \"1\"\n        routes.push(route);\n\n        var m = line.match(/(\\d+)분 후/);       // \"8분 후\"에서 숫자 8만 꺼내기\n        if (m) {\n            arrivals.push({ route: route, minutes: Number(m[1]) });\n        }\n    }\n\n    // 3. 채널별로 저장 + 버스 받은 시각 기록\n    var channels = flow.get(\"channels\") || {};\n    channels[ch] = { routes: routes, arrivals: arrivals };\n    flow.set(\"channels\", channels);\n    flow.set(\"stamp\", Date.now());\n}\n\n// 4. 버스 + 날씨를 묶어서 화면으로 보내기\nmsg.payload = {\n    channels: flow.get(\"channels\") || {},\n    weather:  flow.get(\"weather\") || null,\n    stamp:    flow.get(\"stamp\") || 0\n};\nreturn msg;\n",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 560,
+    "y": 80,
+    "wires": [
+      [
+        "c0de000000000009"
+      ]
+    ]
+  },
+  {
+    "id": "c0de000000000008",
+    "type": "debug",
+    "z": "c0de000000000001",
+    "name": "ESP_A 로그",
+    "active": true,
+    "tosidebar": true,
+    "console": false,
+    "tostatus": false,
+    "complete": "payload",
+    "targetType": "msg",
+    "statusVal": "",
+    "statusType": "auto",
+    "x": 530,
+    "y": 140,
+    "wires": []
+  },
+  {
+    "id": "c0de000000000009",
+    "type": "ui_template",
+    "z": "c0de000000000001",
+    "group": "c0de000000000003",
+    "name": "정류장 안내판",
+    "order": 1,
+    "width": "20",
+    "height": "14",
+    "format": "<style>\n    .cp {\n        font-family: \"Malgun Gothic\", sans-serif;\n        color: #172d2a;\n        background: #f2f2eb;\n        padding: 20px;\n        border-radius: 16px;\n        font-variant-numeric: tabular-nums\n    }\n\n    .cp h1,\n    .cp h2,\n    .cp p {\n        margin: 0\n    }\n\n    .cp-header,\n    .cp-row,\n    .cp-footer,\n    .cp-cardhead {\n        display: flex;\n        align-items: center;\n        justify-content: space-between;\n        gap: 12px\n    }\n\n    .cp-header {\n        padding-bottom: 16px;\n        border-bottom: 2px solid #243f38\n    }\n\n    .cp-header small {\n        color: #52665d;\n        font-size: 13px\n    }\n\n    .cp h1 {\n        font-size: 32px;\n        letter-spacing: -.05em\n    }\n\n    .cp-clock {\n        text-align: right;\n        font-size: 34px;\n        font-weight: 700;\n        line-height: 1.1\n    }\n\n    .cp-clock small {\n        display: block;\n        font-size: 13px;\n        font-weight: 400\n    }\n\n    .cp-layout {\n        display: grid;\n        grid-template-columns: 1fr 2fr;\n        gap: 16px;\n        margin-top: 16px\n    }\n\n    .cp-weather,\n    .cp-transit {\n        border-radius: 18px;\n        padding: 22px\n    }\n\n    .cp-weather {\n        background: #154b43;\n        color: #fff;\n        display: flex;\n        flex-direction: column\n    }\n\n    /* 대시보드 테마가 글자 뒤에 흰 박스를 넣는 것 막기 */\n    .cp-weather h2,\n    .cp-weather p {\n        background: transparent !important;\n        color: #fff !important\n    }\n\n    .cp-weather h2,\n    .cp-transit h2 {\n        font-size: 16px\n    }\n\n    .cp-temp {\n        font-size: 64px;\n        font-weight: 600;\n        letter-spacing: -.06em;\n        margin-top: 20px\n    }\n\n    .cp-sky {\n        font-size: 20px\n    }\n\n    .cp-sun {\n        width: 60px;\n        height: 60px;\n        background: #f7c56d;\n        border-radius: 50%;\n        margin: 20px auto;\n        box-shadow: 0 0 0 10px #f7c56d22\n    }\n\n    .cp-weather .cp-row {\n        margin-top: auto;\n        padding-top: 14px;\n        border-top: 1px solid #ffffff4d;\n        font-size: 14px\n    }\n\n    .cp-transit {\n        background: #fffefa;\n        border: 1px solid #d9dfd4\n    }\n\n    .cp-tabs {\n        display: flex;\n        background: #eef1ea;\n        border-radius: 10px;\n        padding: 4px;\n        gap: 2px\n    }\n\n    .cp-tabs button {\n        border: 0;\n        border-radius: 8px;\n        background: transparent;\n        padding: 6px 12px;\n        font-size: 14px;\n        font-weight: 700;\n        color: #355146;\n        cursor: pointer\n    }\n\n    .cp-tabs button.on {\n        background: #204b40;\n        color: #fff\n    }\n\n    .cp-next {\n        padding: 20px 0;\n        border-bottom: 1px solid #d8dfd6;\n        margin-bottom: 16px\n    }\n\n    .cp-next small,\n    .cp-meta,\n    .cp-footer {\n        color: #53675e\n    }\n\n    .cp-next strong {\n        display: block;\n        font-size: 52px;\n        letter-spacing: -.06em;\n        line-height: 1.2\n    }\n\n    .cp-rail {\n        display: grid;\n        grid-template-columns: repeat(10, 1fr);\n        position: relative;\n        margin: 12px 0 18px\n    }\n\n    .cp-rail:before {\n        content: \"\";\n        position: absolute;\n        top: 14px;\n        left: 5%;\n        right: 5%;\n        height: 2px;\n        background: #8ea197\n    }\n\n    .cp-tick {\n        position: relative;\n        text-align: center;\n        font-size: 14px\n    }\n\n    .cp-marker {\n        display: block;\n        height: 29px;\n        position: relative\n    }\n\n    .cp-marker:before {\n        content: \"\";\n        position: absolute;\n        left: 50%;\n        top: 9px;\n        width: 2px;\n        height: 12px;\n        background: #83988b;\n        transform: translateX(-50%)\n    }\n\n    .cp-tick.hit .cp-marker:before {\n        width: 16px;\n        height: 16px;\n        top: 7px;\n        border-radius: 50%;\n        background: #d24636;\n        box-shadow: 0 0 0 3px #fffefa\n    }\n\n    .cp-tick.hit {\n        font-weight: 800;\n        color: #a13229\n    }\n\n    .cp-routes {\n        border-top: 1px solid #d8dfd6;\n        padding-top: 12px;\n        font-size: 14px\n    }\n\n    .cp-footer {\n        font-size: 13px;\n        padding-top: 12px\n    }\n</style>\n\n<div class=\"cp\">\n    <div class=\"cp-header\">\n        <div><small>안내판</small>\n            <h1 id=\"cp-title\">아침 정류장</h1>\n        </div>\n        <div class=\"cp-clock\"><small id=\"cp-date\"></small><span id=\"cp-clock\"></span></div>\n    </div>\n\n    <div class=\"cp-layout\">\n        <div class=\"cp-weather\">\n            <h2>바깥 날씨</h2>\n            <p class=\"cp-temp\" id=\"cp-temp\">--°</p>\n            <p class=\"cp-sky\" id=\"cp-sky\">날씨 연결 예정</p>\n            <div class=\"cp-sun\" id=\"cp-sun\" style=\"display:none\"></div>\n            <div class=\"cp-row\"><span>강수확률</span><b id=\"cp-rain\">--%</b></div>\n        </div>\n\n        <div class=\"cp-transit\">\n            <div class=\"cp-cardhead\">\n                <h2>채널별 버스</h2>\n                <div class=\"cp-tabs\" id=\"cp-tabs\"></div>\n            </div>\n            <div class=\"cp-next\">\n                <small>가장 가까운 도착</small>\n                <strong id=\"cp-next\">-</strong>\n                <p class=\"cp-meta\" id=\"cp-near\"></p>\n            </div>\n            <div class=\"cp-row\"><b style=\"font-size:13px\">도착까지 남은 시간 · 분</b></div>\n            <div id=\"cp-rails\"></div>\n            <div class=\"cp-routes\" id=\"cp-routes\"></div>\n        </div>\n    </div>\n\n    <div class=\"cp-footer\">\n        <span id=\"cp-source\">MQTT 수신 대기 중</span>\n        <span>정류장 도착 목표 <b>07:30</b></span>\n    </div>\n</div>\n\n<script>\n    (function(scope) {\n  var data = { channels: {}, weather: null, stamp: 0 };\n  var ch = 1;   // 지금 선택된 채널\n  function el(id) { return document.getElementById(id); }\n\n  // 채널 버튼 3개 만들기\n  for (var c = 1; c <= 3; c++) {\n    var btn = document.createElement(\"button\");\n    btn.value = c;\n    btn.textContent = \"채널 \" + c;\n    btn.onclick = function() { ch = Number(this.value); render(); };\n    el(\"cp-tabs\").appendChild(btn);\n  }\n\n  // 1~10분, 11~20분 눈금 레일 2줄 만들기\n  [1, 11].forEach(function(start) {\n    var row = document.createElement(\"div\");\n    row.className = \"cp-rail\";\n    for (var i = start; i < start + 10; i++) {\n      var t = document.createElement(\"span\");\n      t.className = \"cp-tick\";\n      t.innerHTML = '<i class=\"cp-marker\"></i>' + i;\n      row.appendChild(t);\n    }\n    el(\"cp-rails\").appendChild(row);\n  });\n\n  function render() {\n    var info = data.channels[ch] || { routes: [], arrivals: [] };\n\n    // 1~20분 칸마다 도착하는 버스 담기\n    var buckets = [];\n    for (var i = 0; i <= 20; i++) buckets.push([]);\n    var passed = data.stamp ? (Date.now() - data.stamp) / 60000 : 0;\n    info.arrivals.forEach(function(bus) {\n      var m = Math.ceil(bus.minutes - passed);\n      if (m >= 1 && m <= 20) buckets[m].push(bus.route);\n    });\n\n    // 가장 가까운 도착 찾기\n    var first = -1;\n    for (var k = 1; k <= 20; k++) {\n      if (buckets[k].length > 0) { first = k; break; }\n    }\n    el(\"cp-next\").textContent = first < 0 ? \"도착 예정 없음\" : first + \"분 후\";\n    el(\"cp-near\").textContent = first < 0 ? \"향후 20분 기준\"\n      : buckets[first].map(function(r) { return r + \"번\"; }).join(\" · \") + \" 도착 예정\";\n    el(\"cp-routes\").textContent = \"채널 \" + ch + \" 노선　\"\n      + info.routes.map(function(r) { return r + \"번\"; }).join(\" · \");\n\n    // 레일에 빨간 점 표시\n    var ticks = document.querySelectorAll(\".cp-tick\");\n    for (var t = 0; t < ticks.length; t++) {\n      ticks[t].classList.toggle(\"hit\", buckets[t + 1].length > 0);\n      ticks[t].title = (t + 1) + \"분 후 · \" + (buckets[t + 1].join(\", \") || \"없음\");\n    }\n\n    // 선택된 채널 버튼 강조\n    var btns = document.querySelectorAll(\".cp-tabs button\");\n    for (var b = 0; b < btns.length; b++) {\n      btns[b].classList.toggle(\"on\", Number(btns[b].value) === ch);\n    }\n\n    // 날씨 카드\n    var w = data.weather;\n    if (w) {\n      el(\"cp-temp\").textContent = w.temp + \"°\";\n      el(\"cp-sky\").textContent = w.desc;\n      el(\"cp-rain\").textContent = w.pop + \"%\";\n      // 설명에 \"맑\"이 들어 있으면 해 그림 보이기 (맑음, 대체로 맑음 등)\n      el(\"cp-sun\").style.display = (String(w.desc).indexOf(\"맑\") >= 0) ? \"block\" : \"none\";\n    }\n\n    el(\"cp-source\").textContent = data.stamp\n      ? \"MQTT 수신 · \" + new Date(data.stamp).toLocaleTimeString(\"ko-KR\")\n      : \"MQTT 수신 대기 중\";\n  }\n\n  // 1초마다 시계 갱신 + 제목 + 남은 분 다시 계산\n  function tick() {\n    var now = new Date();\n    el(\"cp-clock\").textContent = now.toLocaleTimeString(\"en-GB\");\n    el(\"cp-date\").textContent = now.toLocaleDateString(\"ko-KR\",\n      { month: \"long\", day: \"numeric\", weekday: \"long\" });\n\n    // 시간대에 따라 제목 바꾸기: 0~11시 아침, 12~17시 오후, 18~23시 저녁\n    var h = now.getHours();\n    el(\"cp-title\").textContent =\n      h < 12 ? \"아침 정류장\" : (h < 18 ? \"오후 정류장\" : \"저녁 정류장\");\n\n    render();\n  }\n  var timer = setInterval(tick, 1000);\n  tick();\n  scope.$on(\"$destroy\", function() { clearInterval(timer); });\n\n  // function 노드에서 데이터가 오면 저장하고 다시 그리기\n  scope.$watch(\"msg\", function(msg) {\n    if (msg && msg.payload && msg.payload.channels) {\n      data = msg.payload;\n      render();\n    }\n  });\n})(scope);\n</script>",
+    "storeOutMessages": true,
+    "fwdInMessages": true,
+    "resendOnRefresh": true,
+    "templateScope": "local",
+    "className": "",
+    "x": 790,
+    "y": 80,
+    "wires": [
+      []
+    ]
+  }
+]
