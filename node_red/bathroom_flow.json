@@ -1,0 +1,179 @@
+[
+  {
+    "id": "ba7b000000000001",
+    "type": "tab",
+    "label": "화장실 안내판",
+    "disabled": false,
+    "info": ""
+  },
+  {
+    "id": "ba7b000000000002",
+    "type": "ui_tab",
+    "name": "출근 안내판",
+    "icon": "dashboard",
+    "order": 1,
+    "disabled": false,
+    "hidden": false
+  },
+  {
+    "id": "ba7b000000000003",
+    "type": "ui_group",
+    "name": "화장실",
+    "tab": "ba7b000000000002",
+    "order": 1,
+    "disp": false,
+    "width": "20",
+    "collapse": false,
+    "className": ""
+  },
+  {
+    "id": "ba7b000000000004",
+    "type": "serial-port",
+    "name": "ESP_B",
+    "serialport": "COM13",
+    "serialbaud": "115200",
+    "databits": 8,
+    "parity": "none",
+    "stopbits": 1,
+    "waitfor": "",
+    "dtr": "none",
+    "rts": "none",
+    "cts": "none",
+    "dsr": "none",
+    "newline": "\\n",
+    "bin": "false",
+    "out": "char",
+    "addchar": "",
+    "responsetimeout": "10000"
+  },
+  {
+    "id": "ba7b000000000005",
+    "type": "serial in",
+    "z": "ba7b000000000001",
+    "name": "ESP_B 수신",
+    "serial": "ba7b000000000004",
+    "x": 130,
+    "y": 100,
+    "wires": [
+      [
+        "ba7b000000000006"
+      ]
+    ]
+  },
+  {
+    "id": "ba7b000000000006",
+    "type": "function",
+    "z": "ba7b000000000001",
+    "name": "시리얼 줄 나누기",
+    "func": "// 토픽 앞부분: esp_a, esp_b의 secrets.h에 적은 MQTT_TOPIC_PREFIX와 똑같이 맞추기\nvar PREFIX = \"example/commute\";\n\n// ESP에서 온 한 줄: DATA<TAB>토픽<TAB>payload  또는  LOG<TAB>millis<TAB>내용\nvar line = String(msg.payload).replace(/[\\r\\n]+$/, \"\");\nvar parts = line.split(\"\\t\");\n\nif (parts[0] === \"LOG\" && parts.length >= 3) {\n    var event = parts.slice(2).join(\"\\t\");\n\n    if (event === \"WARNING received: buzzer ON (10s)\") {\n        msg.topic = \"bathroom/warning\";\n        msg.payload = Date.now() + 10000;\n        return [msg, null];\n    }\n\n    if (event === \"WARNING buzzer OFF\" || event.startsWith(\"RESET /\")) {\n        msg.topic = \"bathroom/warning\";\n        msg.payload = 0;\n        return [msg, null];\n    }\n}\n\nif (parts[0] === \"DATA\" && parts.length >= 3) {\n    msg.topic = parts[1];\n    msg.payload = parts.slice(2).join(\"\\t\");   // payload 안에 탭이 있어도 안전하게\n\n    // 날씨는 JSON 문자열 → 객체로 바꿔서 전달\n    if (msg.topic === PREFIX + \"/weather\") {\n        try { msg.payload = JSON.parse(msg.payload); }\n        catch (e) { node.warn(\"날씨 JSON 파싱 실패: \" + msg.payload); return [null, null]; }\n    }\n    return [msg, null];          // 출력1 → 안내판 쪽\n}\n\n// LOG 줄, B의 상태 표 줄(\"2-5 | 입장 대기 ...\"), \"=== start 받음 ===\" 등은 전부 디버그로\nmsg.payload = line;\nreturn [null, msg];              // 출력2 → debug\n",
+    "outputs": 2,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 330,
+    "y": 100,
+    "wires": [
+      [
+        "ba7b000000000007"
+      ],
+      [
+        "ba7b000000000008"
+      ]
+    ]
+  },
+  {
+    "id": "ba7b000000000007",
+    "type": "function",
+    "z": "ba7b000000000001",
+    "name": "안내판 데이터 만들기",
+    "func": "// 토픽 앞부분: esp_a, esp_b의 secrets.h에 적은 MQTT_TOPIC_PREFIX와 똑같이 맞추기\nvar PREFIX = \"example/commute\";\n\n// 1. 화장실 습도, 지각 경고\nif (msg.topic === PREFIX + \"/bathroom\") {\n    var reading;\n    try {\n        reading = typeof msg.payload === \"string\"\n            ? JSON.parse(msg.payload)\n            : msg.payload;\n    } catch (e) {\n        return null;\n    }\n\n    if (!reading || typeof reading.fanOn !== \"boolean\" ||\n        (reading.humidity !== null && (!Number.isFinite(reading.humidity) ||\n            reading.humidity < 0 || reading.humidity > 100))) {\n        return null;\n    }\n\n    flow.set(\"bathroom\", {\n        humidity: reading.humidity,\n        fanOn: reading.fanOn,\n        receivedAt: Date.now()\n    });\n} else if (msg.topic === \"bathroom/warning\") {\n    // 부저 ON이면 종료 시각(ms), 부저 OFF 또는 리셋이면 0\n    flow.set(\"warningUntil\", msg.payload);\n}\n\n// 2. 날씨 정보\nelse if (msg.topic === PREFIX + \"/weather\") {\n    var w = msg.payload;\n\n    if (typeof w === \"string\") {\n        try {\n            w = JSON.parse(w);\n        } catch (e) {\n            return null;\n        }\n    }\n\n    flow.set(\"weather\", w);\n}\n\n// 3. 버스 정보\nelse {\n    var ch = 0;\n\n    if (msg.topic === PREFIX + \"/bus/ch1\") ch = 1;\n    else if (msg.topic === PREFIX + \"/bus/ch2\") ch = 2;\n    else if (msg.topic === PREFIX + \"/bus/ch3\") ch = 3;\n\n    if (ch === 0) return null;\n\n    var text = String(msg.payload);\n\n    // 재접속으로 같은 버스 정보가 다시 오면 기존 도착 기준 시각 유지\n    var lastTexts = flow.get(\"lastTexts\") || {};\n    if (lastTexts[ch] === text) return null;\n\n    lastTexts[ch] = text;\n    flow.set(\"lastTexts\", lastTexts);\n\n    var lines = text.split(\"<br>\");\n    var routes = [];\n    var arrivals = [];\n\n    for (var i = 0; i < lines.length; i++) {\n        var line = lines[i].trim();\n        if (line === \"\") continue;\n\n        var route = line.split(\"번\")[0];\n        routes.push(route);\n\n        var m = line.match(/(\\d+)분 후/);\n        if (m) {\n            arrivals.push({\n                route: route,\n                minutes: Number(m[1])\n            });\n        }\n    }\n\n    var channels = flow.get(\"channels\") || {};\n    channels[ch] = {\n        routes: routes,\n        arrivals: arrivals\n    };\n\n    flow.set(\"channels\", channels);\n    flow.set(\"stamp\", Date.now());\n}\n\n// 4. 출근 안내판으로 전달\nmsg.payload = {\n    channels: flow.get(\"channels\") || {},\n    weather: flow.get(\"weather\") || null,\n    stamp: flow.get(\"stamp\") || 0,\n    bathroom: flow.get(\"bathroom\") || null,\n    warningUntil: flow.get(\"warningUntil\") || 0\n};\n\nreturn msg;\n",
+    "outputs": 1,
+    "timeout": 0,
+    "noerr": 0,
+    "initialize": "",
+    "finalize": "",
+    "libs": [],
+    "x": 560,
+    "y": 80,
+    "wires": [
+      [
+        "ba7b000000000009"
+      ]
+    ]
+  },
+  {
+    "id": "ba7b000000000008",
+    "type": "debug",
+    "z": "ba7b000000000001",
+    "name": "ESP_B 로그",
+    "active": true,
+    "tosidebar": true,
+    "console": false,
+    "tostatus": false,
+    "complete": "payload",
+    "targetType": "msg",
+    "statusVal": "",
+    "statusType": "auto",
+    "x": 530,
+    "y": 140,
+    "wires": []
+  },
+  {
+    "id": "ba7b000000000009",
+    "type": "ui_template",
+    "z": "ba7b000000000001",
+    "group": "ba7b000000000003",
+    "name": "출근 안내판",
+    "order": 1,
+    "width": "20",
+    "height": "14",
+    "format": "<style>\n    .cp {\n        font-family: \"Malgun Gothic\", sans-serif;\n        color: #172d2a;\n        background: #f2f2eb;\n        padding: 20px;\n        border-radius: 16px;\n        font-variant-numeric: tabular-nums;\n    }\n\n    .cp h1,\n    .cp h2,\n    .cp p {\n        margin: 0;\n    }\n\n    .cp-header,\n    .cp-row,\n    .cp-footer,\n    .cp-cardhead {\n        display: flex;\n        align-items: center;\n        justify-content: space-between;\n        gap: 12px;\n    }\n\n    .cp-header {\n        padding-bottom: 16px;\n        border-bottom: 2px solid #243f38;\n    }\n\n    .cp-header small {\n        color: #52665d;\n        font-size: 13px;\n    }\n\n    .cp h1 {\n        font-size: 32px;\n        letter-spacing: -.05em;\n    }\n\n    .cp-clock {\n        text-align: right;\n        font-size: 34px;\n        font-weight: 700;\n        line-height: 1.1;\n    }\n\n    .cp-clock small {\n        display: block;\n        font-size: 13px;\n        font-weight: 400;\n    }\n\n    .cp-layout {\n        display: grid;\n        grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);\n        gap: 16px;\n        margin-top: 16px;\n    }\n\n    .cp-left {\n        display: grid;\n        grid-template-rows: minmax(min-content, 2fr) minmax(min-content, 1fr);\n        gap: 12px;\n        min-width: 0;\n    }\n\n    .cp-weather,\n    .cp-transit {\n        border-radius: 18px;\n        padding: 22px;\n    }\n\n    .cp-weather {\n        background: #154b43;\n        color: #fff;\n        display: flex;\n        flex-direction: column;\n    }\n\n    .cp-weather h2,\n    .cp-weather p {\n        background: transparent !important;\n        color: #fff !important;\n    }\n\n    .cp-weather h2,\n    .cp-transit h2,\n    .cp-humidity h2 {\n        font-size: 16px;\n    }\n\n    .cp-temp {\n        font-size: 64px;\n        font-weight: 600;\n        letter-spacing: -.06em;\n        margin-top: 20px;\n    }\n\n    .cp-sky {\n        font-size: 20px;\n    }\n\n    .cp-sun {\n        width: 60px;\n        height: 60px;\n        background: #f7c56d;\n        border-radius: 50%;\n        margin: 20px auto;\n        box-shadow: 0 0 0 10px #f7c56d22;\n    }\n\n    .cp-weather .cp-row {\n        margin-top: auto;\n        padding-top: 14px;\n        border-top: 1px solid #ffffff4d;\n        font-size: 14px;\n    }\n\n    .cp-humidity {\n        display: flex;\n        flex-direction: column;\n        justify-content: center;\n        gap: 8px;\n        padding: 14px 22px;\n        border: 1px solid #c6d7cb;\n        border-radius: 18px;\n        background: #e5ede4;\n        color: #173d34;\n    }\n\n    .cp-humidity-value {\n        font-size: clamp(24px, 4vw, 40px);\n        font-weight: 700;\n        line-height: 1.1;\n    }\n\n    .cp-humidity-fan {\n        font-size: 14px;\n        font-weight: 700;\n    }\n\n    .cp-humidity-fan.is-on {\n        color: #147145;\n    }\n\n    .cp-transit {\n        background: #fffefa;\n        border: 1px solid #d9dfd4;\n    }\n\n    .cp-tabs {\n        display: flex;\n        background: #eef1ea;\n        border-radius: 10px;\n        padding: 4px;\n        gap: 2px;\n    }\n\n    .cp-tabs button {\n        border: 0;\n        border-radius: 8px;\n        background: transparent;\n        padding: 6px 12px;\n        font-size: 14px;\n        font-weight: 700;\n        color: #355146;\n        cursor: pointer;\n    }\n\n    .cp-tabs button.on {\n        background: #204b40;\n        color: #fff;\n    }\n\n    .cp-next {\n        padding: 20px 0;\n        border-bottom: 1px solid #d8dfd6;\n        margin-bottom: 16px;\n    }\n\n    .cp-next small,\n    .cp-meta,\n    .cp-footer {\n        color: #53675e;\n    }\n\n    .cp-next strong {\n        display: block;\n        font-size: 52px;\n        letter-spacing: -.06em;\n        line-height: 1.2;\n    }\n\n    .cp-rail {\n        display: grid;\n        grid-template-columns: repeat(10, 1fr);\n        position: relative;\n        margin: 12px 0 18px;\n    }\n\n    .cp-rail:before {\n        content: \"\";\n        position: absolute;\n        top: 14px;\n        left: 5%;\n        right: 5%;\n        height: 2px;\n        background: #8ea197;\n    }\n\n    .cp-tick {\n        position: relative;\n        text-align: center;\n        font-size: 14px;\n    }\n\n    .cp-marker {\n        display: block;\n        height: 29px;\n        position: relative;\n    }\n\n    .cp-marker:before {\n        content: \"\";\n        position: absolute;\n        left: 50%;\n        top: 9px;\n        width: 2px;\n        height: 12px;\n        background: #83988b;\n        transform: translateX(-50%);\n    }\n\n    .cp-tick.hit .cp-marker:before {\n        width: 16px;\n        height: 16px;\n        top: 7px;\n        border-radius: 50%;\n        background: #d24636;\n        box-shadow: 0 0 0 3px #fffefa;\n    }\n\n    .cp-tick.hit {\n        font-weight: 800;\n        color: #a13229;\n    }\n\n    .cp-routes {\n        border-top: 1px solid #d8dfd6;\n        padding-top: 12px;\n        font-size: 14px;\n    }\n\n    .cp-footer {\n        font-size: 13px;\n        padding-top: 12px;\n    }\n\n    .cp-warning-box {\n        position: fixed;\n        left: 50%;\n        bottom: 24px;\n        transform: translateX(-50%);\n        z-index: 10000;\n        box-sizing: border-box;\n        max-width: calc(100vw - 24px);\n        padding: 16px 36px;\n        background: #b91c1c;\n        color: white;\n        text-align: center;\n        font-family: \"Malgun Gothic\", sans-serif;\n        font-size: clamp(22px, 4vw, 36px);\n        font-weight: 700;\n        line-height: 1.4;\n        pointer-events: none;\n    }\n\n    .cp-warning-box[hidden] {\n        display: none !important;\n    }\n</style>\n\n<div class=\"cp\">\n    <div class=\"cp-header\">\n        <div>\n            <small>안내판</small>\n            <h1 id=\"cp-title\">아침 정류장</h1>\n        </div>\n        <div class=\"cp-clock\">\n            <small id=\"cp-date\"></small>\n            <span id=\"cp-clock\"></span>\n        </div>\n    </div>\n\n    <div class=\"cp-layout\">\n        <div class=\"cp-left\">\n            <div class=\"cp-weather\">\n                <h2>바깥 날씨</h2>\n                <p class=\"cp-temp\" id=\"cp-temp\">--°</p>\n                <p class=\"cp-sky\" id=\"cp-sky\">날씨 연결 예정</p>\n                <div class=\"cp-sun\" id=\"cp-sun\" style=\"display:none\"></div>\n                <div class=\"cp-row\">\n                    <span>강수확률</span>\n                    <b id=\"cp-rain\">--%</b>\n                </div>\n            </div>\n\n            <div class=\"cp-humidity\">\n                <h2>화장실 습도</h2>\n                <output class=\"cp-humidity-value\" id=\"cp-humidity\">— %</output>\n                <p class=\"cp-humidity-fan\" id=\"cp-fan\">환풍기 연결 대기</p>\n            </div>\n        </div>\n\n        <div class=\"cp-transit\">\n            <div class=\"cp-cardhead\">\n                <h2>채널별 버스</h2>\n                <div class=\"cp-tabs\" id=\"cp-tabs\"></div>\n            </div>\n\n            <div class=\"cp-next\">\n                <small>가장 가까운 도착</small>\n                <strong id=\"cp-next\">-</strong>\n                <p class=\"cp-meta\" id=\"cp-near\"></p>\n            </div>\n\n            <div class=\"cp-row\">\n                <b style=\"font-size:13px\">도착까지 남은 시간 · 분</b>\n            </div>\n            <div id=\"cp-rails\"></div>\n            <div class=\"cp-routes\" id=\"cp-routes\"></div>\n        </div>\n    </div>\n\n    <div class=\"cp-footer\">\n        <span id=\"cp-source\">MQTT 수신 대기 중</span>\n        <span>정류장 도착 목표 <b>07:30</b></span>\n    </div>\n</div>\n\n<script>\n    (function (scope) {\n  var data = { channels: {}, weather: null, stamp: 0, bathroom: null };\n  var ch = 1;\n\n  function el(id) {\n    return document.getElementById(id);\n  }\n\n  // 경고 박스를 화면 하단에 표시한다.\n  var warningBox = document.createElement(\"div\");\n  warningBox.className = \"cp-warning-box\";\n  warningBox.setAttribute(\"role\", \"alert\");\n  warningBox.hidden = true;\n\n  var warningTitle = document.createElement(\"div\");\n  warningTitle.textContent = \"Warning!\";\n\n  var warningDetail = document.createElement(\"div\");\n  warningDetail.textContent = \"<20분 남았습니다!>\";\n\n  warningBox.appendChild(warningTitle);\n  warningBox.appendChild(warningDetail);\n  document.body.appendChild(warningBox);\n\n  var warningTimer;\n\n  function hideWarning() {\n    warningBox.hidden = true;\n  }\n\n  scope.$watch(\"msg.payload.warningUntil\", function (until) {\n    clearTimeout(warningTimer);\n    var remaining = Number(until || 0) - Date.now();\n\n    if (remaining > 0) {\n      warningBox.hidden = false;\n      warningTimer = setTimeout(hideWarning, remaining);\n    } else {\n      hideWarning();\n    }\n  });\n\n  // 채널 선택 버튼\n  for (var c = 1; c <= 3; c++) {\n    var button = document.createElement(\"button\");\n    button.value = c;\n    button.textContent = \"채널 \" + c;\n    button.onclick = function () {\n      ch = Number(this.value);\n      render();\n    };\n    el(\"cp-tabs\").appendChild(button);\n  }\n\n  // 1~10분, 11~20분 눈금\n  [1, 11].forEach(function (start) {\n    var row = document.createElement(\"div\");\n    row.className = \"cp-rail\";\n\n    for (var i = start; i < start + 10; i++) {\n      var tickMark = document.createElement(\"span\");\n      tickMark.className = \"cp-tick\";\n      tickMark.innerHTML = '<i class=\"cp-marker\"></i>' + i;\n      row.appendChild(tickMark);\n    }\n\n    el(\"cp-rails\").appendChild(row);\n  });\n\n  function render() {\n    var info = data.channels[ch] || { routes: [], arrivals: [] };\n    var buckets = [];\n\n    for (var i = 0; i <= 20; i++) {\n      buckets.push([]);\n    }\n\n    var passed = data.stamp ? (Date.now() - data.stamp) / 60000 : 0;\n    info.arrivals.forEach(function (bus) {\n      var minutes = Math.ceil(bus.minutes - passed);\n      if (minutes >= 1 && minutes <= 20) {\n        buckets[minutes].push(bus.route);\n      }\n    });\n\n    var first = -1;\n    for (var k = 1; k <= 20; k++) {\n      if (buckets[k].length > 0) {\n        first = k;\n        break;\n      }\n    }\n\n    el(\"cp-next\").textContent = first < 0 ? \"도착 예정 없음\" : first + \"분 후\";\n    el(\"cp-near\").textContent = first < 0\n      ? \"향후 20분 기준\"\n      : buckets[first].map(function (route) {\n          return route + \"번\";\n        }).join(\" · \") + \" 도착 예정\";\n\n    el(\"cp-routes\").textContent = \"채널 \" + ch + \" 노선　\" +\n      info.routes.map(function (route) {\n        return route + \"번\";\n      }).join(\" · \");\n\n    var ticks = el(\"cp-rails\").querySelectorAll(\".cp-tick\");\n    for (var t = 0; t < ticks.length; t++) {\n      ticks[t].classList.toggle(\"hit\", buckets[t + 1].length > 0);\n      ticks[t].title = (t + 1) + \"분 후 · \" +\n        (buckets[t + 1].join(\", \") || \"없음\");\n    }\n\n    var buttons = el(\"cp-tabs\").querySelectorAll(\"button\");\n    for (var b = 0; b < buttons.length; b++) {\n      buttons[b].classList.toggle(\"on\", Number(buttons[b].value) === ch);\n    }\n\n    var weather = data.weather;\n    if (weather) {\n      el(\"cp-temp\").textContent = weather.temp + \"°\";\n      el(\"cp-sky\").textContent = weather.desc;\n      el(\"cp-rain\").textContent = weather.pop + \"%\";\n      el(\"cp-sun\").style.display =\n        String(weather.desc).indexOf(\"맑\") >= 0 ? \"block\" : \"none\";\n    }\n\n    // ESP_B가 보낸 최신 습도와 환풍기 상태를 표시한다.\n    var reading = data.bathroom;\n    var live = reading && Date.now() - reading.receivedAt < 7000;\n\n    el(\"cp-humidity\").textContent = live && Number.isFinite(reading.humidity)\n      ? reading.humidity.toLocaleString(\"ko-KR\", { maximumFractionDigits: 1 }) + \"%\"\n      : \"— %\";\n\n    var fan = el(\"cp-fan\");\n    fan.textContent = live\n      ? \"환풍기 \" + (reading.fanOn ? \"ON\" : \"OFF\")\n      : (reading ? \"센서 연결 끊김\" : \"환풍기 연결 대기\");\n    fan.classList.toggle(\"is-on\", Boolean(live && reading.fanOn));\n\n    el(\"cp-source\").textContent = data.stamp\n      ? \"MQTT 수신 · \" + new Date(data.stamp).toLocaleTimeString(\"ko-KR\")\n      : \"MQTT 수신 대기 중\";\n  }\n\n  function tick() {\n    var now = new Date();\n\n    el(\"cp-clock\").textContent = now.toLocaleTimeString(\"en-GB\");\n    el(\"cp-date\").textContent = now.toLocaleDateString(\"ko-KR\", {\n      month: \"long\",\n      day: \"numeric\",\n      weekday: \"long\"\n    });\n\n    var hour = now.getHours();\n    el(\"cp-title\").textContent = hour < 12\n      ? \"아침 정류장\"\n      : (hour < 18 ? \"오후 정류장\" : \"저녁 정류장\");\n\n    render();\n  }\n\n  scope.$watch(\"msg\", function (msg) {\n    if (msg && msg.payload && msg.payload.channels) {\n      data = msg.payload;\n      render();\n    }\n  });\n\n  var clockTimer = setInterval(tick, 1000);\n  tick();\n\n  scope.$on(\"$destroy\", function () {\n    clearInterval(clockTimer);\n    clearTimeout(warningTimer);\n    warningBox.remove();\n  });\n})(scope);\n</script>",
+    "storeOutMessages": true,
+    "fwdInMessages": true,
+    "resendOnRefresh": true,
+    "templateScope": "local",
+    "className": "",
+    "x": 790,
+    "y": 80,
+    "wires": [
+      []
+    ]
+  },
+  {
+    "id": "ba7b00000000000a",
+    "type": "inject",
+    "z": "ba7b000000000001",
+    "name": "ESP_B 리셋",
+    "props": [
+      {
+        "p": "payload"
+      }
+    ],
+    "repeat": "",
+    "crontab": "",
+    "once": false,
+    "onceDelay": 0.1,
+    "topic": "",
+    "payload": "r",
+    "payloadType": "str",
+    "x": 140,
+    "y": 200,
+    "wires": [
+      [
+        "ba7b00000000000b"
+      ]
+    ]
+  },
+  {
+    "id": "ba7b00000000000b",
+    "type": "serial out",
+    "z": "ba7b000000000001",
+    "name": "ESP_B 송신",
+    "serial": "ba7b000000000004",
+    "x": 340,
+    "y": 200,
+    "wires": []
+  }
+]
